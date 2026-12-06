@@ -24,6 +24,8 @@ import uz.signalradar.app.databinding.ActivityMainBinding
 import uz.signalradar.app.engine.CompassTracker
 import uz.signalradar.app.engine.SignalMonitor
 import uz.signalradar.app.engine.SpeedProbe
+import uz.signalradar.app.engine.WalkTracker
+import uz.signalradar.app.model.HeatmapSample
 import uz.signalradar.app.model.NetworkMode
 import uz.signalradar.app.model.RoomSpot
 import uz.signalradar.app.model.SignalReading
@@ -31,6 +33,8 @@ import uz.signalradar.app.model.SignalUtils
 import uz.signalradar.app.storage.SpotRepository
 import uz.signalradar.app.ui.SpotAdapter
 import java.util.UUID
+import kotlin.math.atan2
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 class MainActivity : AppCompatActivity() {
@@ -38,6 +42,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
     private lateinit var signalMonitor: SignalMonitor
     private lateinit var compassTracker: CompassTracker
+    private lateinit var walkTracker: WalkTracker
     private lateinit var spotRepository: SpotRepository
     private lateinit var spotAdapter: SpotAdapter
 
@@ -45,8 +50,10 @@ class MainActivity : AppCompatActivity() {
     private var latestReading: SignalReading? = null
     private var currentAzimuth: Int = 0
     private var isScanningSpot: Boolean = false
+    private var isWalkScanning: Boolean = false
     private var soundRadarEnabled: Boolean = false
     private var guidingSpot: RoomSpot? = null
+    private var guidingWalkTarget: HeatmapSample? = null
 
     private var spots = mutableListOf<RoomSpot>()
     private var monitorJob: Job? = null
@@ -77,10 +84,25 @@ class MainActivity : AppCompatActivity() {
                     dbm = reading?.dbm ?: -120,
                     recordSector = reading?.isAvailable == true
                 )
+                binding.walkHeatmapView.setLivePose(walkTracker.posX, walkTracker.posY, deg)
                 updateCompassTexts()
                 updateGuidanceStatus()
             }
         }
+
+        walkTracker = WalkTracker(
+            context = this,
+            getAzimuthDeg = { currentAzimuth },
+            onPositionMoved = { x, y, _ ->
+                runOnUiThread {
+                    binding.walkHeatmapView.setLivePose(x, y, currentAzimuth)
+                    if (isWalkScanning) {
+                        recordWalkSample(x, y)
+                    }
+                    updateGuidanceStatus()
+                }
+            }
+        )
 
         setupUi()
         loadSpots()
@@ -140,6 +162,44 @@ class MainActivity : AppCompatActivity() {
             stopGuidance()
         }
 
+        binding.btnWalkScanToggle.setOnClickListener {
+            if (isWalkScanning) {
+                stopWalkScan()
+            } else {
+                startWalkScan()
+            }
+        }
+
+        binding.btnWalkClear.setOnClickListener {
+            stopWalkScan()
+            stopGuidance()
+            walkTracker.reset()
+            binding.walkHeatmapView.clearAll()
+            binding.btnNavigateBestGreen.visibility = View.GONE
+            binding.tvWalkStats.text = "🟢 Yashil (zo'r): 0%   •   🔴 Qizil (rasvo): 0%   •   👣 0 qadam"
+            binding.tvWalkHint.text = "Skanerlashni bosing va uyingizni aylanib chiqing — ilova yashil (zo'r) va qizil (rasvo) joylarni avtomatik chizadi."
+        }
+
+        binding.btnNavigateBestGreen.setOnClickListener {
+            val best = binding.walkHeatmapView.getBestSample()
+            if (best != null) {
+                startWalkGuidance(best)
+            }
+        }
+
+        binding.walkHeatmapView.onMapTappedWorld = { wx, wy ->
+            if (isWalkScanning) {
+                walkTracker.setPosition(wx, wy)
+                binding.walkHeatmapView.setLivePose(wx, wy, currentAzimuth)
+                recordWalkSample(wx, wy)
+            } else {
+                val nearest = binding.walkHeatmapView.findNearestSample(wx, wy)
+                if (nearest != null) {
+                    startWalkGuidance(nearest)
+                }
+            }
+        }
+
         binding.houseMapView.onPointSelected = { _, _, suggestedRoom ->
             binding.etSpotName.setText(suggestedRoom)
             binding.tvMapHint.text = "📍 Tanlangan nuqta: $suggestedRoom — endi 'Shu joyni skanerlash' tugmasini bosing!"
@@ -167,13 +227,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun requestRequiredPermissions() {
-        permissionLauncher.launch(
-            arrayOf(
-                Manifest.permission.ACCESS_FINE_LOCATION,
-                Manifest.permission.ACCESS_COARSE_LOCATION,
-                Manifest.permission.READ_PHONE_STATE
-            )
+        val perms = mutableListOf(
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.ACCESS_COARSE_LOCATION,
+            Manifest.permission.READ_PHONE_STATE
         )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            perms.add(Manifest.permission.ACTIVITY_RECOGNITION)
+        }
+        permissionLauncher.launch(perms.toTypedArray())
     }
 
     private fun updatePermissionBanner() {
@@ -184,6 +246,9 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         compassTracker.start()
+        if (isWalkScanning || guidingWalkTarget != null) {
+            walkTracker.start()
+        }
         startSignalPolling()
         if (soundRadarEnabled) startSoundRadar()
     }
@@ -191,6 +256,7 @@ class MainActivity : AppCompatActivity() {
     override fun onPause() {
         super.onPause()
         compassTracker.stop()
+        walkTracker.stop()
         monitorJob?.cancel()
         stopSoundRadar()
     }
@@ -218,6 +284,14 @@ class MainActivity : AppCompatActivity() {
         binding.tvSignalDetail.text = reading.detailText
         binding.tvGradeBadge.text = SignalUtils.scoreToGradeUz(reading.score)
         binding.tvGradeBadge.setTextColor(SignalUtils.scoreToColorHex(reading.score))
+
+        val zoneEmoji = when {
+            reading.score >= 65 -> "🟢"
+            reading.score >= 45 -> "🟡"
+            else -> "🔴"
+        }
+        binding.tvWalkLiveBadge.text = "$zoneEmoji ${reading.dbm} dBm (${reading.score})"
+        binding.tvWalkLiveBadge.setTextColor(SignalUtils.scoreToColorHex(reading.score))
 
         binding.radarView.updateLive(
             azimuth = currentAzimuth,
@@ -366,7 +440,69 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun startWalkScan() {
+        isWalkScanning = true
+        guidingWalkTarget = null
+        binding.walkHeatmapView.setTarget(null)
+        walkTracker.start()
+        binding.btnWalkScanToggle.text = "⏹ Skanerlashni to'xtatish"
+        binding.btnWalkScanToggle.backgroundTintList =
+            android.content.res.ColorStateList.valueOf(android.graphics.Color.parseColor("#EF4444"))
+        binding.tvWalkHint.text = "🚶 Uyingiz bo'ylab sekin yuring! (Xaritaga bosib ham nuqta qo'yishingiz mumkin)"
+        // Record initial starting spot immediately
+        recordWalkSample(walkTracker.posX, walkTracker.posY)
+    }
+
+    private fun stopWalkScan() {
+        isWalkScanning = false
+        if (guidingWalkTarget == null) {
+            walkTracker.stop()
+        }
+        binding.btnWalkScanToggle.text = "▶ Skanerlashni boshlash"
+        binding.btnWalkScanToggle.backgroundTintList =
+            android.content.res.ColorStateList.valueOf(android.graphics.Color.parseColor("#10B981"))
+        val best = binding.walkHeatmapView.getBestSample()
+        if (best != null) {
+            val dirUz = SignalUtils.azimuthToDirectionUz(best.azimuth)
+            binding.tvWalkHint.text = "✅ Skanerlash tugadi! Eng zo'r yashil joy: ${best.dbm} dBm ($dirUz ${best.azimuth}°)."
+            binding.btnNavigateBestGreen.visibility = View.VISIBLE
+        }
+    }
+
+    private fun recordWalkSample(x: Float, y: Float) {
+        val r = latestReading ?: signalMonitor.readSignal(selectedMode)
+        if (!r.isAvailable) return
+        val sample = HeatmapSample(
+            x = x,
+            y = y,
+            dbm = r.dbm,
+            score = r.score,
+            azimuth = currentAzimuth
+        )
+        binding.walkHeatmapView.addSample(sample)
+        val (gPct, _, rPct) = binding.walkHeatmapView.getZonePercentages()
+        binding.tvWalkStats.text =
+            "🟢 Yashil (zo'r): $gPct%   •   🔴 Qizil (rasvo): $rPct%   •   👣 ${walkTracker.stepCount} qadam"
+        if (binding.walkHeatmapView.getBestSample() != null) {
+            binding.btnNavigateBestGreen.visibility = View.VISIBLE
+        }
+    }
+
+    private fun startWalkGuidance(target: HeatmapSample) {
+        stopWalkScan()
+        guidingSpot = null
+        guidingWalkTarget = target
+        walkTracker.start()
+        binding.walkHeatmapView.setTarget(target)
+        binding.radarView.setTargetDirection(target.azimuth)
+        binding.layoutGuidance.visibility = View.VISIBLE
+        binding.tvGuidanceTitle.text = "🏆 Eng zo'r yashil joyga yo'naltirish (${target.dbm} dBm)"
+        updateGuidanceStatus()
+    }
+
     private fun startGuidance(spot: RoomSpot) {
+        guidingWalkTarget = null
+        binding.walkHeatmapView.setTarget(null)
         guidingSpot = spot
         binding.radarView.setTargetDirection(spot.bestAzimuth)
         binding.layoutGuidance.visibility = View.VISIBLE
@@ -378,6 +514,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun stopGuidance() {
         guidingSpot = null
+        guidingWalkTarget = null
+        if (!isWalkScanning) walkTracker.stop()
+        binding.walkHeatmapView.setTarget(null)
         binding.radarView.setTargetDirection(null)
         binding.layoutGuidance.visibility = View.GONE
         spotAdapter.submitList(spots, null)
@@ -385,6 +524,47 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateGuidanceStatus() {
+        val walkTarget = guidingWalkTarget
+        if (walkTarget != null) {
+            val dx = walkTarget.x - walkTracker.posX
+            val dy = walkTarget.y - walkTracker.posY
+            val distM = hypot(dx.toDouble(), dy.toDouble())
+            val stepsAway = (distM / 0.65).roundToInt()
+            val liveDbm = latestReading?.dbm ?: -120
+            val targetDirUz = SignalUtils.azimuthToDirectionUz(walkTarget.azimuth)
+
+            if (distM <= 1.0) {
+                val angleDiff = SignalUtils.angleDifference(currentAzimuth, walkTarget.azimuth)
+                if (angleDiff <= 18) {
+                    binding.tvGuidanceStatus.text =
+                        "🔥 YETIB KELDINGIZ! SHU YERGA QO'YING!\n" +
+                        "Yo'nalish to'g'ri: $targetDirUz (${walkTarget.azimuth}°) • Hozirgi signal: $liveDbm dBm"
+                    val now = System.currentTimeMillis()
+                    if (now - lastLockVibrateMs > 2500L) {
+                        lastLockVibrateMs = now
+                        vibrateOnce(80L)
+                    }
+                } else {
+                    binding.tvGuidanceStatus.text =
+                        "📍 Yashil nuqtadasiz! Endi telefonni $targetDirUz (${walkTarget.azimuth}°) tomonga burib qo'ying.\n" +
+                        "Hozirgi signal: $liveDbm dBm  •  Maqsad: ${walkTarget.dbm} dBm"
+                }
+            } else {
+                // Bearing to target: North (0°) is -Y, East (90°) is +X
+                val bearingDeg = ((Math.toDegrees(atan2(dx.toDouble(), -dy.toDouble())).roundToInt()) + 360) % 360
+                val delta = ((bearingDeg - currentAzimuth + 540) % 360) - 180
+                val dirInstruction = when {
+                    kotlin.math.abs(delta) <= 22 -> "⬆️ To'g'riga yuring (~$stepsAway qadam)"
+                    delta > 0 -> "➡️ O'ngga ${delta}° burilib ~$stepsAway qadam yuring"
+                    else -> "⬅️ Chapga ${-delta}° burilib ~$stepsAway qadam yuring"
+                }
+                binding.tvGuidanceStatus.text =
+                    "$dirInstruction\n" +
+                    "Hozirgi signal: $liveDbm dBm  •  Yashil joy: ${walkTarget.dbm} dBm"
+            }
+            return
+        }
+
         val target = guidingSpot ?: return
         val diff = SignalUtils.angleDifference(currentAzimuth, target.bestAzimuth)
         val targetDir = SignalUtils.azimuthToDirectionUz(target.bestAzimuth)

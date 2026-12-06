@@ -24,6 +24,14 @@ data class SpeedResult(
     val success: Boolean
 )
 
+data class HeatmapSample(
+    val x: Float,
+    val y: Float,
+    val dbm: Int,
+    val score: Int,
+    val azimuth: Int
+)
+
 data class RoomSpot(
     val id: String,
     val name: String,
