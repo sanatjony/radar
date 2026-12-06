@@ -34,7 +34,9 @@ data class RoomSpot(
     val pingMs: Int,
     val downloadMbps: Double,
     val score: Int,
-    val timestamp: Long
+    val timestamp: Long,
+    val mapX: Float = -1f,
+    val mapY: Float = -1f
 )
 
 object SignalUtils {

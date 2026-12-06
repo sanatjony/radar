@@ -27,7 +27,9 @@ class SpotRepository(context: Context) {
                         pingMs = o.optInt("pingMs", 0),
                         downloadMbps = o.optDouble("downloadMbps", 0.0),
                         score = o.optInt("score", 0),
-                        timestamp = o.optLong("timestamp", 0L)
+                        timestamp = o.optLong("timestamp", 0L),
+                        mapX = o.optDouble("mapX", -1.0).toFloat(),
+                        mapY = o.optDouble("mapY", -1.0).toFloat()
                     )
                 )
             }
@@ -51,6 +53,8 @@ class SpotRepository(context: Context) {
                 put("downloadMbps", s.downloadMbps)
                 put("score", s.score)
                 put("timestamp", s.timestamp)
+                put("mapX", s.mapX.toDouble())
+                put("mapY", s.mapY.toDouble())
             }
             arr.put(o)
         }

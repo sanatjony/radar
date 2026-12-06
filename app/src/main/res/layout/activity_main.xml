@@ -252,6 +252,48 @@
                 android:textSize="12sp" />
         </LinearLayout>
 
+        <!-- Interactive House Floor Plan Card -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="14dp">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="🗺️ Uy taxminiy chizmasi (Signal xaritasi)"
+                android:textColor="@color/text_primary"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvMapHint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:text="Chizmada turgan joyingizni bosing va pastdagi Skanerlash tugmasini bosing — eng zo'r nuqta yashil rangda yonadi."
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp" />
+
+            <uz.signalradar.app.ui.HouseMapView
+                android:id="@+id/houseMapView"
+                android:layout_width="match_parent"
+                android:layout_height="260dp"
+                android:layout_marginTop="10dp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:gravity="center"
+                android:text="🟢 Zo'r (Moshni)   🟡 O'rtacha   🔴 Rasvo   ▲ Eng kuchli yo'nalish"
+                android:textColor="@color/text_secondary"
+                android:textSize="11sp" />
+        </LinearLayout>
+
         <!-- Quick Room Scan Card -->
         <LinearLayout
             android:layout_width="match_parent"

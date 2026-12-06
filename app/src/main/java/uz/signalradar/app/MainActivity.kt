@@ -140,6 +140,11 @@ class MainActivity : AppCompatActivity() {
             stopGuidance()
         }
 
+        binding.houseMapView.onPointSelected = { _, _, suggestedRoom ->
+            binding.etSpotName.setText(suggestedRoom)
+            binding.tvMapHint.text = "📍 Tanlangan nuqta: $suggestedRoom — endi 'Shu joyni skanerlash' tugmasini bosing!"
+        }
+
         // Quick preset room chips
         val chipIds = listOf(
             R.id.chipWindow, R.id.chipBalcony, R.id.chipLiving,
@@ -148,7 +153,9 @@ class MainActivity : AppCompatActivity() {
         chipIds.forEach { id ->
             findViewById<Chip>(id).setOnClickListener { view ->
                 val chip = view as Chip
-                binding.etSpotName.setText(chip.text)
+                val label = chip.text.toString()
+                binding.etSpotName.setText(label)
+                binding.houseMapView.selectPresetByName(label)
             }
         }
 
@@ -293,6 +300,8 @@ class MainActivity : AppCompatActivity() {
                 speedOk = speed.success
             )
 
+            val (mapX, mapY) = binding.houseMapView.getSelectedCoords(spotName)
+
             val newSpot = RoomSpot(
                 id = UUID.randomUUID().toString(),
                 name = spotName,
@@ -303,7 +312,9 @@ class MainActivity : AppCompatActivity() {
                 pingMs = speed.pingMs,
                 downloadMbps = speed.downloadMbps,
                 score = finalScore,
-                timestamp = System.currentTimeMillis()
+                timestamp = System.currentTimeMillis(),
+                mapX = mapX,
+                mapY = mapY
             )
 
             // Replace if same name exists, else add
@@ -338,6 +349,7 @@ class MainActivity : AppCompatActivity() {
         binding.tvSpotCount.text = "${spots.size} ta joy"
         binding.tvEmptySpots.visibility = if (spots.isEmpty()) View.VISIBLE else View.GONE
         spotAdapter.submitList(spots, guidingSpot?.id)
+        binding.houseMapView.setSpots(spots, guidingSpot?.id)
 
         val best = spots.firstOrNull()
         if (best != null) {
@@ -361,6 +373,7 @@ class MainActivity : AppCompatActivity() {
         binding.tvGuidanceTitle.text = "🎯 Maqsad: ${spot.name}"
         updateGuidanceStatus()
         spotAdapter.submitList(spots, guidingSpot?.id)
+        binding.houseMapView.setSpots(spots, guidingSpot?.id)
     }
 
     private fun stopGuidance() {
@@ -368,6 +381,7 @@ class MainActivity : AppCompatActivity() {
         binding.radarView.setTargetDirection(null)
         binding.layoutGuidance.visibility = View.GONE
         spotAdapter.submitList(spots, null)
+        binding.houseMapView.setSpots(spots, null)
     }
 
     private fun updateGuidanceStatus() {
